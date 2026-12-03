@@ -29,7 +29,7 @@ cd ..
 .\scripts\dev.ps1 frontend
 ```
 
-Open **http://localhost:5173** and create an account. API documentation: **http://127.0.0.1:8000/docs**. Migrations run on startup. Run the backend from the project root so relative database paths resolve correctly. Without a key, account, memory, project, and settings operations work; generation returns a configuration error.
+Open **http://localhost:5173** and create an account. API documentation: **http://127.0.0.1:8001/docs**. Migrations run on startup. Configuration and relative database paths resolve from the project root even when the backend starts in another directory. Without a key, account, memory, project, and settings operations work; generation returns a configuration error.
 
 ## Linux setup
 

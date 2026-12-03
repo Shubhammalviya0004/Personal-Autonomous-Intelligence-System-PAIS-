@@ -35,7 +35,8 @@ Restore with the application stopped. Preserve existing runtime data before copy
 | Key configuration error | Set `PAIS_DEEPSEEK_API_KEY` in root `.env` and restart. |
 | A short request exhausts budget | Accounting conservatively includes tool schemas and UTF-8 bytes. Shorten context or deliberately adjust server allocation. |
 | Generation pauses | Review Agent activity for an exact-argument approval. |
-| Backend lease fails | Stop the other owner; do not use multiple workers. OS locks release on process exit. |
+| Backend lease fails | On Windows use `scripts/dev.ps1 backend`; it reuses a healthy PAIS server on port 8001. For a manual Uvicorn restart, stop the previous backend first. Startup retries the storage lock for five seconds; a backend or backup still using it must finish before another can start. |
+| Login or registration says `Not Found` | Start PAIS with `scripts/dev.ps1 backend` (Windows) or `scripts/dev.sh backend` (Linux). The native API uses port 8001; Vite must proxy to PAIS rather than another app on port 8000. |
 | SQLite locked | Check duplicate owners; never copy live WAL files manually. |
 | Graph/semantic unavailable | Check adapter config, dependencies, model cache and sync backlog, then reconcile. |
 | Docker pipe unavailable | Start Docker Desktop's Linux engine and wait for `docker info`. |

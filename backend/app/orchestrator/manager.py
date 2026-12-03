@@ -21,6 +21,7 @@ from app.database.models import (
     now,
 )
 from app.llm.service import BudgetExceeded, ProviderUnavailable
+from app.research.service import ResearchReportError
 from app.tools.registry import ApprovalNeeded
 
 logger = logging.getLogger("pais.execution")
@@ -382,7 +383,7 @@ class TaskManager:
                         f"- [{p.title}]({p.url})" for p in papers
                     )
             await self.finish(task_id, "budget_exhausted", str(error) + partial)
-        except ProviderUnavailable as error:
+        except (ProviderUnavailable, ResearchReportError) as error:
             await self.finish(task_id, "failed", str(error))
         except TimeoutError:
             await self.finish(task_id, "failed", "Task execution time limit reached")

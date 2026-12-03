@@ -11,7 +11,7 @@ from alembic.config import Config
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from filelock import FileLock
+from filelock import FileLock, Timeout
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from sqlalchemy.exc import IntegrityError
 
@@ -58,12 +58,22 @@ def create_app(settings=None, *, provider=None, migrate_database=True):
     @asynccontextmanager
     async def lifespan(app):
         settings.prepare()
-        # Fail visibly for a second process: the SQLite scheduler and spending lock need one owner.
+        # Allow a previous owner's Windows file handles to finish closing during a restart.
+        # A second backend must still fail: the SQLite scheduler and spending lock need one owner.
         lease = FileLock(str(settings.storage_dir / ".instance.lock"))
-        lease.acquire(timeout=0)
-        db = Database(settings.database_url)
-        app.state.db = db
         try:
+            lease.acquire(timeout=5)
+        except Timeout:
+            raise RuntimeError(
+                "PAIS storage is in use by another backend or backup. "
+                "Close the existing PAIS backend before starting another one, "
+                "or use scripts/dev.ps1 backend to reuse the running server. "
+                f"Storage: {settings.storage_dir}"
+            ) from None
+        db = None
+        try:
+            db = Database(settings.database_url)
+            app.state.db = db
             if migrate_database:
                 await asyncio.to_thread(migrate, settings)
             else:
@@ -99,8 +109,11 @@ def create_app(settings=None, *, provider=None, migrate_database=True):
                 await adapter.close()
             app.state.derived.close()
         finally:
-            db.close()
-            lease.release()
+            try:
+                if db is not None:
+                    db.close()
+            finally:
+                lease.release()
 
     app = FastAPI(
         title="PAIS",

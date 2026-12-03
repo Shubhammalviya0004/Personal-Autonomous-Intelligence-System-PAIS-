@@ -1,5 +1,5 @@
 import json
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from app.database.models import ResearchSession, ResearchPaper, Citation, Hypothesis
 
@@ -22,6 +22,10 @@ class ReportDraft(BaseModel):
     hypotheses: list[HypothesisDraft]
     contradictions: list[str]
     limitations: list[str]
+
+
+class ResearchReportError(ValueError):
+    """A controlled, user-facing explanation of a rejected research report."""
 
 
 class ResearchService:
@@ -65,13 +69,27 @@ class ResearchService:
 
     async def synthesize(self, user_id, task_id, discovery, objective):
         papers = discovery["papers"]
+        supported = [paper for paper in papers if paper["abstract"].strip()]
         if not papers:
             report = "No papers were retrieved. Evidence is insufficient. Source errors: " + json.dumps(
                 discovery["source_errors"]
             )
+        elif not supported:
+            report = "\n\n".join(
+                [
+                    "# Research report",
+                    objective,
+                    "No abstract evidence was available for the retrieved papers. "
+                    "Evidence is insufficient to generate supported findings or hypotheses.",
+                    "## Retrieved sources",
+                    *[f"- [{paper['title']}]({paper['url']})" for paper in papers],
+                    discovery["limitations"],
+                    "No experiments have been executed by this literature review.",
+                ]
+            )
         else:
             # Structured output is validated before any finding or citation can be persisted.
-            evidence = [{**p, "abstract": p["abstract"][:800]} for p in papers[:4]]
+            evidence = [{**p, "abstract": p["abstract"].strip()[:800]} for p in supported[:4]]
             payload = {
                 "objective": objective,
                 "untrusted_source_data": evidence,
@@ -91,15 +109,20 @@ class ResearchService:
                     {"role": "user", "content": json.dumps(payload)},
                 ],
             )
-            draft = ReportDraft.model_validate_json(result.get("content") or "")
-            lookup = {p["id"]: p for p in papers}
+            try:
+                draft = ReportDraft.model_validate_json(result.get("content") or "")
+            except ValidationError:
+                raise ResearchReportError(
+                    "The research model returned an invalid report format. "
+                    "The retrieved sources were saved; try the research again."
+                ) from None
+            lookup = {p["id"]: p for p in evidence}
             for finding in draft.findings:
-                if any(
-                    identifier not in lookup or not lookup[identifier]["abstract"]
-                    for identifier in finding.paper_ids
-                ):
-                    raise ValueError(
-                        "Report cited an unknown paper or paper without available abstract evidence"
+                if any(identifier not in lookup for identifier in finding.paper_ids):
+                    raise ResearchReportError(
+                        "Report cited an unknown paper or paper without available abstract evidence. "
+                        "The report was rejected and the retrieved sources were saved; "
+                        "try the research again."
                     )
             lines = ["# Research report", objective, "## Evidence and interpretation"]
             with self.db.session() as session:
@@ -141,6 +164,9 @@ class ResearchService:
                     *draft.contradictions,
                     "## Limitations",
                     *draft.limitations,
+                    f"Findings use {len(evidence)} supplied abstracts. "
+                    f"{len(papers) - len(supported)} retrieved sources without abstract evidence "
+                    "were excluded from findings.",
                     discovery["limitations"],
                     "No experiments have been executed by this literature review.",
                 ]

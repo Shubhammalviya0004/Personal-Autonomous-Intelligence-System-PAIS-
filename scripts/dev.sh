@@ -6,4 +6,4 @@ if [ "${1:-backend}" = "frontend" ]; then
     exec npm run dev
 fi
 export PYTHONPATH=backend
-exec .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
+exec .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1 --no-proxy-headers

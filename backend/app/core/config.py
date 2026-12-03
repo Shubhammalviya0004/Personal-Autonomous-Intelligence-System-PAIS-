@@ -6,9 +6,11 @@ import secrets
 from pydantic import SecretStr, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="PAIS_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="PAIS_", env_file=PROJECT_ROOT / ".env", extra="ignore")
     env: str = "development"
     database_url: str = "sqlite:///./storage/pais.db"
     storage_dir: Path = Path("storage")
@@ -49,6 +51,18 @@ class Settings(BaseSettings):
     sandbox_timeout_seconds: int = Field(default=30, ge=1, le=120)
     research_contact: str = "local-development"
     openalex_api_key: SecretStr = SecretStr("")
+
+    @model_validator(mode="after")
+    def resolve_local_paths(self):
+        for name in ("storage_dir", "workspace_dir", "chroma_path"):
+            path = getattr(self, name)
+            if not path.is_absolute():
+                setattr(self, name, (PROJECT_ROOT / path).resolve())
+        if self.database_url.startswith("sqlite:///"):
+            database = self.database_url.removeprefix("sqlite:///")
+            if database != ":memory:" and not Path(database).is_absolute():
+                self.database_url = "sqlite:///" + (PROJECT_ROOT / database).resolve().as_posix()
+        return self
 
     @model_validator(mode="after")
     def validate_environment(self):

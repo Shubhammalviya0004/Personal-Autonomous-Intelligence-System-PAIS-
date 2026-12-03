@@ -1,8 +1,10 @@
 import json
 import httpx
 import pytest
+from sqlalchemy import select
 from app.research.sources import ResearchSources
-from app.database.models import ResearchSession
+from app.research.service import ResearchReportError
+from app.database.models import ResearchSession, ResearchPaper, Citation, Hypothesis, Task, TaskEvent
 
 
 @pytest.mark.asyncio
@@ -114,3 +116,132 @@ async def test_empty_evidence_does_not_call_model(client, account, app, provider
         "Question",
     )
     assert "insufficient" in result and not provider.calls
+
+
+def research_with_papers(app, user_id, abstracts):
+    task, _ = app.state.manager.create(
+        user_id, "Research evidence", "research-evidence-fixture", kind="research"
+    )
+    with app.state.db.session() as session:
+        research = ResearchSession(user_id=user_id, task_id=task.id, objective="Question")
+        session.add(research)
+        session.flush()
+        papers = []
+        for index, abstract in enumerate(abstracts):
+            record = ResearchPaper(
+                user_id=user_id,
+                session_id=research.id,
+                title=f"Retrieved paper {index}",
+                identifier=f"10.1234/evidence-{index}",
+                url=f"https://doi.org/10.1234/evidence-{index}",
+                source="crossref",
+                abstract=abstract,
+            )
+            session.add(record)
+            session.flush()
+            papers.append(
+                {"id": record.id, "title": record.title, "url": record.url, "abstract": abstract}
+            )
+        return task, {
+            "session_id": research.id,
+            "papers": papers,
+            "limitations": "Abstract evidence only.",
+            "source_errors": {},
+        }
+
+
+def report_with_citation(paper_id):
+    return {
+        "role": "assistant",
+        "content": json.dumps(
+            {
+                "findings": [
+                    {"statement": "Supported finding", "paper_ids": [paper_id], "limitation": "Abstract only"}
+                ],
+                "hypotheses": [],
+                "contradictions": [],
+                "limitations": [],
+            }
+        ),
+    }
+
+
+@pytest.mark.asyncio
+async def test_report_skips_metadata_only_papers_before_selecting_evidence(client, account, app, provider):
+    _, user_id = account
+    task, discovery = research_with_papers(
+        app, user_id, ["", " \n ", *[f"  Available abstract {i}  " for i in range(5)]]
+    )
+    cited_id = discovery["papers"][4]["id"]
+    provider.responses = [report_with_citation(cited_id)]
+
+    report = await app.state.research.synthesize(user_id, task.id, discovery, "Question")
+
+    payload = json.loads(provider.calls[0]["messages"][1]["content"])
+    evidence = payload["untrusted_source_data"]
+    assert [paper["id"] for paper in evidence] == [paper["id"] for paper in discovery["papers"][2:6]]
+    assert all(paper["abstract"] == paper["abstract"].strip() for paper in evidence)
+    assert "Supported finding" in report
+    assert "2 retrieved sources without abstract evidence" in report
+    with app.state.db.session() as session:
+        assert session.scalar(select(Citation)).paper_id == cited_id
+        assert session.get(ResearchSession, discovery["session_id"]).report == report
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_discovery_preserves_sources_without_calling_model(client, account, app, provider):
+    _, user_id = account
+    task, discovery = research_with_papers(app, user_id, ["", " \n "])
+
+    report = await app.state.research.synthesize(user_id, task.id, discovery, "Question")
+
+    assert "No abstract evidence was available" in report
+    assert all(paper["url"] in report for paper in discovery["papers"])
+    assert not provider.calls
+    with app.state.db.session() as session:
+        assert session.get(ResearchSession, discovery["session_id"]).report == report
+        assert session.scalar(select(Citation)) is None
+        assert session.scalar(select(Hypothesis)) is None
+
+
+@pytest.mark.asyncio
+async def test_report_rejects_citations_to_papers_not_supplied_to_model(client, account, app, provider):
+    _, user_id = account
+    task, discovery = research_with_papers(app, user_id, ["Available evidence"] * 5)
+    provider.responses = [report_with_citation(discovery["papers"][4]["id"])]
+
+    with pytest.raises(ResearchReportError, match="unknown paper"):
+        await app.state.research.synthesize(user_id, task.id, discovery, "Question")
+    with app.state.db.session() as session:
+        assert session.scalar(select(Citation)) is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_model_report_has_controlled_error(client, account, app, provider):
+    _, user_id = account
+    task, discovery = research_with_papers(app, user_id, ["Available evidence"])
+    provider.responses = [{"role": "assistant", "content": "not a valid JSON report"}]
+
+    with pytest.raises(ResearchReportError, match="invalid report format"):
+        await app.state.research.synthesize(user_id, task.id, discovery, "Question")
+    with app.state.db.session() as session:
+        assert session.scalar(select(Citation)) is None
+
+
+@pytest.mark.asyncio
+async def test_research_validation_error_reaches_task_activity(client, account, app):
+    _, user_id = account
+    task, _ = research_with_papers(app, user_id, ["Available evidence"])
+    message = "The research model returned an invalid report format. The retrieved sources were saved."
+
+    class InvalidReportGraph:
+        async def ainvoke(self, *args, **kwargs):
+            raise ResearchReportError(message)
+
+    app.state.manager.graph = InvalidReportGraph()
+    await app.state.manager._run(task.id, False, False)
+
+    with app.state.db.session() as session:
+        assert session.get(Task, task.id).error == message
+        event = session.scalar(select(TaskEvent).where(TaskEvent.task_id == task.id, TaskEvent.event == "error"))
+        assert event.data["result"] == message

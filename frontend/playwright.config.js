@@ -1,11 +1,14 @@
 import { defineConfig } from "@playwright/test";
+import { fileURLToPath } from "node:url";
+const apiTarget = "http://127.0.0.1:8011";
+const runtime = fileURLToPath(new URL("./test-results/runtime/", import.meta.url));
 export default defineConfig({
   testDir: "./tests",
   fullyParallel: false,
   workers: 1,
   timeout: 60000,
   use: {
-    baseURL: "http://127.0.0.1:5173",
+    baseURL: "http://127.0.0.1:5174",
     channel: "msedge",
     headless: true,
     launchOptions: { args: ["--no-proxy-server"] },
@@ -15,22 +18,24 @@ export default defineConfig({
   webServer: [
     {
       command:
-        "..\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir ../backend --host 127.0.0.1 --port 8000 --no-proxy-headers",
-      url: "http://127.0.0.1:8000/healthz",
+        "..\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir ../backend --host 127.0.0.1 --port 8011 --no-proxy-headers",
+      url: apiTarget + "/healthz",
       reuseExistingServer: !process.env.CI,
       timeout: 60000,
       env: {
-        PAIS_DATABASE_URL: "sqlite:///./test-results/runtime/pais.db",
-        PAIS_STORAGE_DIR: "./test-results/runtime/storage",
-        PAIS_WORKSPACE_DIR: "./test-results/runtime/workspace",
+        PAIS_DATABASE_URL: "sqlite:///" + (runtime + "pais.db").replaceAll("\\", "/"),
+        PAIS_STORAGE_DIR: runtime + "storage",
+        PAIS_WORKSPACE_DIR: runtime + "workspace",
         PAIS_ENABLE_SCHEDULER: "false",
+        PAIS_CORS_ORIGINS: JSON.stringify(["http://127.0.0.1:5174"]),
       },
     },
     {
-      command: "npm run dev",
-      url: "http://127.0.0.1:5173",
+      command: "npm run dev -- --port 5174 --strictPort",
+      url: "http://127.0.0.1:5174",
       reuseExistingServer: !process.env.CI,
       timeout: 30000,
+      env: { PAIS_API_TARGET: apiTarget },
     },
   ],
 });
